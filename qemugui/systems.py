@@ -14,12 +14,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# -icount shift=N runs the CPU at a fixed speed (2^N ns per instruction):
-# shift=6 is roughly a real 25 MHz 68040. align=on keeps the Mac's clock in
-# step with real time; without it a fast host runs the clock several times
-# too fast, and key repeat and double-click times shrink with it.
+# -icount shift=N runs the CPU at a fixed speed (2^N ns per instruction).
+# Each model has its own N (MachineType.icount_shift): 6 is roughly a real
+# 25-33 MHz 68040, 7 a 25 MHz 68030 or the 40 MHz IIfx, 8 a 16 MHz 68020 or
+# 68030. The Mac II, IIx and IIcx ROMs time the start-up chime with delay
+# loops, so it only sounds right at their speed. align=on keeps the Mac's
+# clock in step with real time; without it a fast host runs the clock
+# several times too fast, and key repeat and double-click times shrink with
+# it.
 ICOUNT_SHIFT = 6
-ICOUNT_OPTION = f"shift={ICOUNT_SHIFT},align=on"
+
+
+def icount_option(shift: int = ICOUNT_SHIFT) -> str:
+    """The -icount value for 2^shift ns per instruction."""
+    return f"shift={shift},align=on"
+
+
+ICOUNT_OPTION = icount_option()
 
 # The emulated ADB mouse passes on this percentage of the host's motion
 # (-global adb-mouse.speed=N). The host has already accelerated the motion
@@ -134,6 +145,8 @@ class MachineType:
     vram_device: str = "mac-lc-video"
     # A video input (the AV Macs'): a camera on the host, or colour bars
     video_in: bool = False
+    # "Run at real-machine speed": -icount shift=icount_shift
+    icount_shift: int = ICOUNT_SHIFT
 
     @property
     def ram_min(self) -> int:
@@ -183,20 +196,20 @@ MACHINES: dict[str, MachineType] = {
     # gives 256, and thousands on the 12" RGB. A PDS slot, as on the LC III.
     "maclc": MachineType("maclc", "Macintosh LC", 4, 10,
                          (2, 4, 6, 10), "640x480",
-                         icount=False, easc=False, onboard_nic=False,
+                         icount=False, icount_shift=8, easc=False, onboard_nic=False,
                          pds_cards=("ethernet",), host_disk=True,
                          ram_exact=True, vram_choices=(256, 512)),
     # 10 MB (8 MB of SIMMs) is not sized right yet
     "maclc2": MachineType("maclc2", "Macintosh LC II", 8, 8,
                           (4, 6, 8), "640x480",
-                          icount=False, easc=False, onboard_nic=False,
+                          icount=False, icount_shift=8, easc=False, onboard_nic=False,
                           pds_cards=("ethernet",), host_disk=True,
                           ram_exact=True, vram_choices=(256, 512)),
     # Sonora: 4 MB on the board and one SIMM of 1-32 MB; 512 KB of VRAM,
     # 768 KB with the VRAM SIMM (thousands at 640 x 480)
     "maclc3": MachineType("maclc3", "Macintosh LC III", 8, 36,
                           (4, 5, 6, 8, 12, 20, 36), "640x480",
-                          icount=False, easc=False, onboard_nic=False,
+                          icount=False, icount_shift=7, easc=False, onboard_nic=False,
                           pds_cards=("ethernet",), host_disk=True,
                           ram_exact=True, vram_choices=(512, 768)),
     # 1 MB SIMMs, as Apple shipped it. 800K floppies, and 1.4 MB ones
@@ -204,22 +217,22 @@ MACHINES: dict[str, MachineType] = {
     # built-in Ethernet; it takes the Ethernet NB card in a NuBus slot.
     "macii": MachineType("macii", "Macintosh II", 8, 8,
                          (1, 2, 4, 8), "640x480",
-                         icount=False, easc=False, onboard_nic=False,
+                         icount=False, icount_shift=8, easc=False, onboard_nic=False,
                          pds_cards=("nubus-ethernet",), slot_kind="NuBus", host_disk=True),
     # The Mac II board with a 68030 and SIMMs of up to 16 MB; the Mac IIx
     # ROM, which reads 800K and 1.4 MB floppies. The IIcx has three slots.
     "maciix": MachineType("maciix", "Macintosh IIx", 32, 128,
                           (4, 8, 16, 32, 64, 128), "640x480",
-                          icount=False, easc=False, onboard_nic=False,
+                          icount=False, icount_shift=8, easc=False, onboard_nic=False,
                           pds_cards=("nubus-ethernet",), slot_kind="NuBus", host_disk=True),
     "maciicx": MachineType("maciicx", "Macintosh IIcx", 32, 128,
                            (4, 8, 16, 32, 64, 128), "640x480",
-                           icount=False, easc=False, onboard_nic=False,
+                           icount=False, icount_shift=8, easc=False, onboard_nic=False,
                            pds_cards=("nubus-ethernet",), slot_kind="NuBus", host_disk=True),
     # Two banks of 4-64 MB.
     "maciifx": MachineType("maciifx", "Macintosh IIfx", 32, 128,
                            (4, 8, 16, 20, 32, 64, 128), "640x480",
-                           icount=False, easc=False, onboard_nic=False,
+                           icount=False, icount_shift=7, easc=False, onboard_nic=False,
                            pds_cards=("nubus-ethernet",), slot_kind="NuBus", host_disk=True),
 }
 

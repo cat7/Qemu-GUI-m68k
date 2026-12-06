@@ -18,7 +18,7 @@ from tkinter import ttk, filedialog, messagebox
 
 from . import model, paths, systems
 from .model import Machine, ScsiDrive, Floppy, Network, Share, Printer
-from .systems import ICOUNT_OPTION, machine_labels, machine_by_label, machine_type
+from .systems import icount_option, machine_labels, machine_by_label, machine_type
 from .ui_dialogs import show_validation, CreateDiskDialog, ToolTip
 
 KIND_LABELS = {"": "Empty", "disk": "Hard disk", "cdrom": "CD-ROM"}
@@ -34,13 +34,18 @@ GREY = "gray"
 
 EDITOR_WIDTH = 760
 
-ICOUNT_TIP = (f"Adds -icount {ICOUNT_OPTION}: the emulated CPU runs at a fixed speed "
-              "close to the real machine instead of as fast as the host allows, and the "
-              "Mac's clock keeps real time. The ROMs no longer need it: QEMU slows the "
-              "CPU by itself while they time their start-up loops. Turn it on for "
-              "software that times itself against the clock and fails or runs too fast "
-              "otherwise (some system versions stop with a divide-by-zero error, games "
-              "can run too fast). It makes the Mac slower.")
+
+def icount_tip(shift: int) -> str:
+    return (f"Adds -icount {icount_option(shift)}: the emulated CPU runs at a fixed speed "
+            "close to this model's real one instead of as fast as the host allows, and the "
+            "Mac's clock keeps real time. The ROMs no longer need it: QEMU slows the "
+            "CPU by itself while they time their start-up loops. Turn it on for "
+            "software that times itself against the clock and fails or runs too fast "
+            "otherwise (some system versions stop with a divide-by-zero error, games "
+            "can run too fast). On the Mac II, IIx and IIcx it also makes the "
+            "start-up chime sound as it should. It makes the Mac slower.")
+
+
 EASC_TIP = ("The Quadra 800 has Apple's Enhanced ASC sound chip. Untick to emulate the "
             "original ASC instead, for software that only knows the older chip.")
 SWAP_TIP = "Swap the Option and Command keys, for a PC keyboard."
@@ -364,7 +369,7 @@ class MachineEditor(tk.Toplevel):
         cb = ttk.Checkbutton(f, text="Run at real-machine speed",
                              variable=self.icount_var)
         cb.grid(row=r, column=0, columnspan=3, sticky="w")
-        ToolTip(cb, ICOUNT_TIP)
+        self.icount_tip = ToolTip(cb, icount_tip(6))
 
     def _new_pram(self):
         """Point the machine at its own pram.img and make it blank: offered,
@@ -721,6 +726,7 @@ class MachineEditor(tk.Toplevel):
     def _apply_type_widgets(self, machine_id: str):
         """Memory choices, screens and the EASC box follow the model."""
         t = machine_type(machine_id)
+        self.icount_tip.text = icount_tip(t.icount_shift)
         self.ram_cb.config(values=[str(x) for x in t.ram_choices])
         self.ram_hint.config(text=f"Up to {t.ram_max} MB")
         self.screen_cb.config(values=[s.label for s in t.screens])

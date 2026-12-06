@@ -157,6 +157,15 @@ class Machines(unittest.TestCase):
         m.icount = True
         self.assertEqual(option(argv_for(m), "-icount"), [systems.ICOUNT_OPTION])
 
+    def test_icount_speed_follows_the_model(self):
+        for mid, shift in (("q800", 6), ("q950", 6), ("macii", 8), ("maciix", 8),
+                           ("maciicx", 8), ("maclc", 8), ("maclc2", 8),
+                           ("maciifx", 7), ("maclc3", 7)):
+            m = model.new_machine("A", mid)
+            m.icount = True
+            self.assertEqual(option(argv_for(m), "-icount"),
+                             [f"shift={shift},align=on"], mid)
+
     def test_mouse_speed_only_when_not_the_default(self):
         m = model.new_machine("A", "q800")
         self.assertNotIn("-global", argv_for(m))

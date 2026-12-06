@@ -444,7 +444,7 @@ class Machine:
     screen: str = "800x600"      # a systems.Screen id, -g
     display: str = "cocoa"
     swap_opt_cmd: bool = False   # cocoa only
-    icount: bool = False         # -icount ICOUNT_OPTION
+    icount: bool = False         # -icount with the model's icount_shift
     mouse_speed: int = 50        # percent, -global adb-mouse.speed
     audio: str = "default"
     easc: bool = True            # q800 only: Enhanced ASC (off = plain ASC)
