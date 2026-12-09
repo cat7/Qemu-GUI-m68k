@@ -80,7 +80,7 @@ def find_tool(name: str, qemu_dir: str | None = None) -> str | None:
     own), on PATH, where Homebrew puts it (a Mac app does not get the
     shell's PATH) or where winget links it (a program started before
     winget changed PATH does not see it)."""
-    exe = name + (".exe" if paths.HOST_PLATFORM == "windows" else "")
+    exe = name + (".exe" if paths.is_windows(paths.HOST_PLATFORM) else "")
     if qemu_dir:
         p = Path(qemu_dir) / exe
         if p.is_file():
@@ -99,7 +99,7 @@ def find_tool(name: str, qemu_dir: str | None = None) -> str | None:
 
 
 def _no_window() -> dict:
-    if paths.HOST_PLATFORM == "windows":
+    if paths.is_windows(paths.HOST_PLATFORM):
         return {"creationflags": subprocess.CREATE_NO_WINDOW}
     return {}
 
@@ -107,12 +107,12 @@ def _no_window() -> dict:
 # ---------------- capture devices
 
 def device_format() -> str:
-    return "dshow" if paths.HOST_PLATFORM == "windows" else "avfoundation"
+    return "dshow" if paths.is_windows(paths.HOST_PLATFORM) else "avfoundation"
 
 
 def list_devices(ffmpeg: str) -> tuple[list[str], list[str]]:
     """The host's cameras and sound inputs, as ffmpeg names them."""
-    if paths.HOST_PLATFORM == "windows":
+    if paths.is_windows(paths.HOST_PLATFORM):
         args = [ffmpeg, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]
     else:
         args = [ffmpeg, "-hide_banner", "-f", "avfoundation", "-list_devices", "true",
@@ -207,7 +207,7 @@ def ffmpeg_argv(ffmpeg: str, src: StreamSource, video_port: int | None,
     elif src.kind == DEVICE:
         has_video = bool(src.video_device)
         has_audio = bool(src.audio_device)
-        if paths.HOST_PLATFORM == "windows":
+        if paths.is_windows(paths.HOST_PLATFORM):
             parts = []
             if has_video:
                 parts.append(f"video={src.video_device}")
@@ -296,7 +296,7 @@ class StreamPlayer:
             self.status = f"Looking at {self.source.describe()}…"
             has_v, has_a = probe(find_tool("ffprobe", self.qemu_dir), self.source.path)
         devices = None
-        if self.source.kind == DEVICE and paths.HOST_PLATFORM != "windows":
+        if self.source.kind == DEVICE and not paths.is_windows(paths.HOST_PLATFORM):
             devices = device_numbers(ffmpeg, self.source)
         argv = ffmpeg_argv(ffmpeg, self.source, self.video_port, self.sound_port,
                            has_v, has_a, devices)

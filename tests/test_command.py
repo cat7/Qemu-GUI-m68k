@@ -479,6 +479,18 @@ class Network_(unittest.TestCase):
 """
         self.assertEqual(stream.parse_devices(win), (["USB Video"], ["Microphone (USB Audio)"]))
         self.assertEqual(stream.StreamSource.from_dict({"kind": "tv"}).kind, "none")
+        # a capture device on Windows: dshow, by name
+        old = stream.paths.HOST_PLATFORM
+        stream.paths.HOST_PLATFORM = "win32"
+        try:
+            src = stream.StreamSource(kind="device", video_device="USB Video Device",
+                                      audio_device="Microphone (USB Audio Device)")
+            argv = stream.ffmpeg_argv("ffmpeg", src, 5600, 5601)
+            self.assertEqual(argv[argv.index("-i") - 2:argv.index("-i") + 2],
+                             ["-f", "dshow", "-i", "video=USB Video Device:"
+                              "audio=Microphone (USB Audio Device)"])
+        finally:
+            stream.paths.HOST_PLATFORM = old
 
     def test_card_ignored_on_a_model_without_the_slot(self):
         m = model.new_machine("A", "q800")
