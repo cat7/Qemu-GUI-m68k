@@ -14,7 +14,7 @@ import shlex
 import socket
 import zlib
 
-from . import model, paths, systems
+from . import model, paths, systems, tuner
 from .model import Machine, detect_format
 from .systems import DEFAULT_MOUSE_SPEED, icount_option, machine_type
 
@@ -55,6 +55,8 @@ def machine_option(m: Machine, audio: bool = True) -> str:
         parts.append(f"audiodev={AUDIODEV_ID}")
     if m.type.easc and not m.easc:
         parts.append("easc=off")
+    if m.type.video_in and m.tv_tuner:
+        parts.append("tv-tuner=on")
     return ",".join(parts)
 
 
@@ -198,6 +200,7 @@ def free_qmp_port(m: Machine) -> int:
 
 AV_VIDEO_CHARDEV = "avvideo"
 AV_SOUND_CHARDEV = "avsound"
+TUNER_CHARDEV = "tunerevents"
 
 
 def av_input_args(m: Machine) -> list[str]:
@@ -217,6 +220,15 @@ def av_input_args(m: Machine) -> list[str]:
         argv += ["-chardev", f"socket,id={AV_SOUND_CHARDEV},host=127.0.0.1,"
                              f"port={sport},server=on,wait=off",
                  "-global", f"mac-psc.audio-in=chardev:{AV_SOUND_CHARDEV}"]
+    if m.tv_tuner:
+        # where something plays, and a control connection for its events
+        for band, dev in ((tuner.TV, "mac-tv-tuner"), (tuner.FM, "mac-fm-radio")):
+            st = tuner.stations(m.channels, band)
+            if st:
+                argv += ["-global", f"{dev}.stations={st}"]
+        argv += ["-chardev", f"socket,id={TUNER_CHARDEV},host=127.0.0.1,"
+                             f"port={model.tuner_port(m)},server=on,wait=off",
+                 "-object", f"monitor-qmp,id=tunermon,chardev={TUNER_CHARDEV}"]
     return argv
 
 

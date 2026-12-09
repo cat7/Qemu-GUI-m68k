@@ -379,12 +379,29 @@ def _stream_port(v) -> int:
         v = int(v)
     except (TypeError, ValueError):
         return STREAM_PORT
-    return v if 1024 <= v <= 65534 else STREAM_PORT
+    return v if 1024 <= v <= 65533 else STREAM_PORT
 
 
 def stream_ports(m: "Machine") -> tuple[int, int]:
     """The TCP ports the stream inputs listen on: video, sound."""
     return m.stream_port, m.stream_port + 1
+
+
+def tuner_port(m: "Machine") -> int:
+    """The TV/FM card's events come on a control connection of their own."""
+    return m.stream_port + 2
+
+
+def _channels(d) -> dict[str, StreamSource]:
+    """TV channels and radio stations ("tv:175250") and what they play."""
+    from .tuner import parse_key
+    out = {}
+    if isinstance(d, dict):
+        for k, v in d.items():
+            src = StreamSource.from_dict(v)
+            if parse_key(str(k)) and src.kind != "none":
+                out[str(k)] = src
+    return out
 
 
 
@@ -483,6 +500,8 @@ class Machine:
     sound_in: str = "host"       # AV Macs: a SOUND_INPUTS key
     stream_port: int = STREAM_PORT  # video stream; sound on the next port
     stream_source: StreamSource = field(default_factory=StreamSource)  # played at start
+    tv_tuner: bool = False       # Quadra 840AV: an Apple TV/FM Radio card
+    channels: dict[str, StreamSource] = field(default_factory=dict)  # tuner.key -> source
     network: Network = field(default_factory=Network)
     pds: str = ""                # card in the PDS or NuBus slot, "" = empty
     scsi: list = field(default_factory=list)
@@ -517,6 +536,8 @@ class Machine:
             "sound_in": self.sound_in,
             "stream_port": self.stream_port,
             "stream_source": self.stream_source.to_dict(),
+            "tv_tuner": self.tv_tuner,
+            "channels": {k: v.to_dict() for k, v in self.channels.items()},
             "network": self.network.to_dict(),
             "pds": self.pds,
             "scsi": [d.to_dict() for d in sorted(self.scsi, key=lambda s: (s.bus, s.id))],
@@ -553,6 +574,8 @@ class Machine:
             sound_in=_sound_in(d.get("sound_in")),
             stream_port=_stream_port(d.get("stream_port")),
             stream_source=StreamSource.from_dict(d.get("stream_source")),
+            tv_tuner=bool(d.get("tv_tuner", False)),
+            channels=_channels(d.get("channels")),
             network=Network.from_dict(d.get("network")),
             pds=str(d.get("pds", "") or ""),
             scsi=scsi,
@@ -707,9 +730,9 @@ def validate(m: Machine, qemu_dir: str | None, platform: str = paths.HOST_PLATFO
         warnings.append("'cocoa' only works on a Mac.")
     if m.audio not in AUDIO_MODES:
         errors.append(f"'{m.audio}' is not a sound setting.")
-    if t.video_in and "stream" in (m.video_in, m.sound_in) and \
-            not 1024 <= m.stream_port <= 65534:
-        errors.append("The stream port has to be a number from 1024 to 65534.")
+    if t.video_in and ("stream" in (m.video_in, m.sound_in) or m.tv_tuner) and \
+            not 1024 <= m.stream_port <= 65533:
+        errors.append("The stream port has to be a number from 1024 to 65533.")
     src = m.stream_source
     if t.video_in and "stream" in (m.video_in, m.sound_in):
         if src.kind == "file" and not src.path.strip():

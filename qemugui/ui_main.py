@@ -16,7 +16,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, messagebox
 
-from . import command, model, paths, share, stream
+from . import command, model, paths, qmp, share, stream, tuner
 from .model import Machine, Library
 from .paths import Settings
 from .systems import DEFAULT_MACHINE
@@ -185,6 +185,9 @@ class MainWindow(tk.Tk):
         self.terminal_ports: dict[str, int] = {}
         self.players: dict[str, stream.StreamPlayer] = {}   # ffmpeg into the stream inputs
         self.stream_notes: dict[str, str] = {}
+        self.tuners: dict[str, tuner.TunerWatcher] = {}    # TV/FM card events
+        self.tuner_machines: dict[str, Machine] = {}
+        self.tuner_applied: dict[str, str] = {}             # the channel that plays
         self.title(APP_TITLE)
         self.geometry("1100x720")
         self.minsize(880, 560)
@@ -193,6 +196,7 @@ class MainWindow(tk.Tk):
         self._build()
         self.refresh_list(select=settings.last_machine)
         self.after(1000, self._poll)
+        self.after(250, self._tuner_tick)
         self.protocol("WM_DELETE_WINDOW", self._quit)
 
     # ---------------- layout
@@ -258,7 +262,8 @@ class MainWindow(tk.Tk):
         self.run_status.pack(anchor="w", pady=(0, 6))
         # packed below run_status while the selected machine runs
         self.floppy_panel = FloppyPanel(right, self._floppy_port)
-        self.stream_panel = StreamPanel(right, self._play_stream, self._stream_status)
+        self.stream_panel = StreamPanel(right, self._play_stream, self._stream_status,
+                                        self._stream_tuned)
 
         head = ttk.Frame(right)
         head.pack(fill="x")
@@ -435,14 +440,69 @@ class MainWindow(tk.Tk):
         self.players[m.name] = p
 
     def _start_machine_stream(self, m: Machine):
-        """A machine starting: its own source, if it has one."""
+        """A machine starting: its own source, if it has one. With a TV/FM
+        card and channels of its own, what plays waits for the Mac to tune."""
         self.stream_notes.pop(m.name, None)
+        self._stop_tuner(m.name)
+        if m.type.video_in and m.tv_tuner:
+            w = tuner.TunerWatcher(model.tuner_port(m))
+            w.start()
+            self.tuners[m.name] = w
+            self.tuner_machines[m.name] = m
+            if m.channels and self._has_stream(m):
+                self.stream_notes[m.name] = "Waiting for the Mac to tune a channel"
+                return
         if self._has_stream(m):
             self.start_stream(m, m.stream_source)
+
+    def _stop_tuner(self, name: str):
+        w = self.tuners.pop(name, None)
+        if w:
+            w.stop()
+        self.tuner_machines.pop(name, None)
+        self.tuner_applied.pop(name, None)
+
+    def _tuned(self, name: str) -> str | None:
+        w = self.tuners.get(name)
+        return w.tuned if w else None
+
+    def _play_channel(self, m: Machine, k: str):
+        """Play what channel @k has: its own source; the machine's when no
+        channel of that band has one; else nothing (snow on the Mac)."""
+        self.tuner_applied[m.name] = k
+        band = k.partition(":")[0]
+        src = m.channels.get(k)
+        if src is None and not any(c.startswith(band + ":") for c in m.channels):
+            src = m.stream_source
+        if not self._has_stream(m):
+            return
+        if src is None or src.kind == stream.NONE:
+            self.start_stream(m, stream.StreamSource(kind=stream.NONE))
+            self.stream_notes[m.name] = f"Nothing on {tuner.channel_name(k)}"
+            return
+        cur = self.players.get(m.name)
+        if not (cur and cur.running and cur.source == src):
+            self.start_stream(m, src)
+
+    def _tuner_tick(self):
+        """Follow the Macs' channel changes, once they stay on one."""
+        now = time.time()
+        for name, w in list(self.tuners.items()):
+            k = w.tuned
+            if (k and k != self.tuner_applied.get(name) and now - w.since >= tuner.SETTLE
+                    and name in self.tuner_machines):
+                self._play_channel(self.tuner_machines[name], k)
+                if name == self.selected_name() and self.stream_panel.winfo_manager():
+                    self.stream_panel.refresh()
+        self.after(250, self._tuner_tick)
 
     def _play_stream(self, src: stream.StreamSource | None):
         m = self.selected_machine()
         if not m:
+            return
+        k = self._tuned(m.name) if m.tv_tuner else None
+        if k:
+            self._give_channel(m, k, src)
             return
         if src is None:
             src = m.stream_source
@@ -454,12 +514,57 @@ class MainWindow(tk.Tk):
         self.start_stream(m, src)
         self.stream_panel.refresh()
 
+    def _give_channel(self, m: Machine, k: str, src: stream.StreamSource | None):
+        """The panel's buttons with a TV/FM card: what the channel the Mac
+        is tuned to plays from now on (None: the machine's own source; a
+        source of kind NONE: nothing of its own)."""
+        if src is None:
+            src = m.stream_source
+            if src.kind == stream.NONE:
+                messagebox.showinfo("Video & sound in", "This machine has no source of "
+                                    "its own: set one in its settings (AV input).",
+                                    parent=self)
+                return
+        if src.kind == stream.NONE:
+            m.channels.pop(k, None)
+        else:
+            m.channels[k] = src
+        try:
+            self.library.save(m)
+        except OSError as e:
+            messagebox.showerror("Video & sound in", f"It could not be saved.\n\n{e}",
+                                 parent=self)
+            return
+        self.tuner_machines[m.name] = m
+        port = self._floppy_port()
+        if port is not None:
+            try:
+                tuner.send_stations(port, m.channels)
+            except qmp.QMPError:
+                pass
+        self._play_channel(m, k)
+        self.stream_panel.refresh()
+
     def _stream_status(self) -> str:
         name = self.selected_name()
         p = self.players.get(name) if name else None
-        if p:
-            return p.status
-        return self.stream_notes.get(name, "Nothing playing")
+        text = p.status if p else self.stream_notes.get(name, "Nothing playing")
+        m = self.tuner_machines.get(name) if name else None
+        if m is None:
+            return text
+        k = self._tuned(name)
+        if k:
+            own = " (its own)" if k in m.channels else ""
+            text = f"{tuner.channel_name(k)}{own}: {text}"
+        if m.channels:
+            text += f"\nChannels with a source: {tuner.summary(m.channels)}"
+        else:
+            text += "\nThe buttons choose what the channel the Mac is tuned to plays."
+        return text
+
+    def _stream_tuned(self) -> bool:
+        name = self.selected_name()
+        return bool(name and self._tuned(name))
 
     def _refresh_log(self, name: str, force: bool = False):
         path = self.library.folder(name) / LOG_NAME
@@ -724,6 +829,7 @@ class MainWindow(tk.Tk):
                 p = self.players.pop(name, None)
                 if p:
                     p.stop()
+                self._stop_tuner(name)
         if changed:
             self.refresh_list()
         else:
@@ -752,6 +858,8 @@ class MainWindow(tk.Tk):
                 return
         for p in self.players.values():
             p.stop()
+        for name in list(self.tuners):
+            self._stop_tuner(name)
         for name in list(self.terminal_shares):
             self._stop_terminal_share(name)
         for r in self.running.values():

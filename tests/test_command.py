@@ -399,6 +399,81 @@ class Network_(unittest.TestCase):
         d["video_in"] = "tv"
         self.assertEqual(model.Machine.from_dict(d).video_in, "none")
 
+    def test_tv_tuner(self):
+        from qemugui import tuner
+        m = model.new_machine("A", "q840av")
+        self.assertNotIn("tv-tuner=on", option(argv_for(m), "-M")[0])
+        m.video_in = m.sound_in = "stream"
+        m.tv_tuner = True
+        argv = argv_for(m)
+        self.assertIn("tv-tuner=on", option(argv, "-M")[0])
+        self.assertIn("socket,id=tunerevents,host=127.0.0.1,port=5602,server=on,wait=off",
+                      option(argv, "-chardev"))
+        self.assertIn("monitor-qmp,id=tunermon,chardev=tunerevents", option(argv, "-object"))
+        # no channels: everything everywhere
+        self.assertFalse(any("stations" in g for g in option(argv, "-global")))
+        m.channels = {"tv:175250": stream.StreamSource(kind="test"),
+                      "tv:55250": stream.StreamSource(kind="file", path="/m/a.mp4"),
+                      "fm:101100": stream.StreamSource(kind="url", path="http://r/x")}
+        g = option(argv_for(m), "-global")
+        self.assertIn("mac-tv-tuner.stations=55250,175250", g)
+        self.assertIn("mac-fm-radio.stations=101100", g)
+        m2 = model.Machine.from_json(m.to_json())
+        self.assertTrue(m2.tv_tuner)
+        self.assertEqual(m2.channels, m.channels)
+        d = m.to_dict()
+        d["channels"] = {"tv:1": {"kind": "none"}, "radio:5": {"kind": "test"}, "x": 3}
+        self.assertEqual(model.Machine.from_dict(d).channels, {})
+        # the card is only in the 840AV
+        q = model.new_machine("B", "q800")
+        q.tv_tuner = True
+        self.assertNotIn("tv-tuner=on", option(argv_for(q), "-M")[0])
+        # names and frequencies
+        self.assertEqual(tuner.snap("tv", 175250000), 175250)
+        self.assertEqual(tuner.snap("tv", 175312500), 175250)    # fine tuned
+        self.assertEqual(tuner.snap("fm", 101100000), 101100)
+        self.assertEqual(tuner.snap("fm", 101112500), 101100)
+        self.assertEqual(tuner.channel_name("tv:175250"), "Channel 7")
+        self.assertEqual(tuner.channel_name("tv:217250"), "Cable 23")
+        self.assertEqual(tuner.channel_name("tv:471250"), "Channel 14")
+        self.assertEqual(tuner.channel_name("tv:121250"), "Cable 14")
+        self.assertEqual(tuner.channel_name("fm:101100"), "FM 101.1 MHz")
+        self.assertEqual(tuner.short_name("tv:55250"), "2")
+        self.assertEqual(len({f for _, f in tuner.US_CHANNELS}), len(tuner.US_CHANNELS))
+
+    def test_tuner_events(self):
+        """The watcher picks the channel out of QEMU's events."""
+        import socket, threading, time
+        from qemugui import tuner
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
+        def qemu():
+            c, _ = srv.accept()
+            f = c.makefile("rw")
+            f.write('{"QMP": {}}\n')
+            f.flush()
+            f.readline()
+            f.write('{"return": {}}\n')
+            f.write('{"event": "TUNER_CHANGED", "data": {"qom-path": "/machine/tuner", '
+                    '"band": "tv", "frequency": 175312500, "station": true}}\n')
+            f.write('{"event": "RTC_CHANGE", "data": {"offset": 1}}\n')
+            f.write('{"event": "TUNER_CHANGED", "data": {"qom-path": "/machine/radio", '
+                    '"band": "fm", "frequency": 101100000, "station": false}}\n')
+            f.flush()
+            time.sleep(0.5)
+            c.close()
+        t = threading.Thread(target=qemu, daemon=True)
+        t.start()
+        w = tuner.TunerWatcher(port)
+        w.start()
+        w._thread.join(5)
+        srv.close()
+        self.assertEqual(w.tuned, "fm:101100")
+        self.assertGreater(w.since, 0)
+
     def test_stream_inputs(self):
         m = model.new_machine("A", "q840av")
         self.assertFalse(any("chardev" in a for a in argv_for(m)))

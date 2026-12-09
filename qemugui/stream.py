@@ -46,10 +46,14 @@ class StreamSource:
     repeat: bool = True         # FILE: start again at the end
     video_device: str = ""      # DEVICE: names as ffmpeg lists them
     audio_device: str = ""
+    name: str = ""              # a station's name, from a stations file
 
     def to_dict(self) -> dict:
-        return {"kind": self.kind, "path": self.path, "repeat": self.repeat,
-                "video_device": self.video_device, "audio_device": self.audio_device}
+        d = {"kind": self.kind, "path": self.path, "repeat": self.repeat,
+             "video_device": self.video_device, "audio_device": self.audio_device}
+        if self.name:
+            d["name"] = self.name
+        return d
 
     @classmethod
     def from_dict(cls, d) -> "StreamSource":
@@ -60,9 +64,12 @@ class StreamSource:
                    path=str(d.get("path", "") or ""),
                    repeat=bool(d.get("repeat", True)),
                    video_device=str(d.get("video_device", "") or ""),
-                   audio_device=str(d.get("audio_device", "") or ""))
+                   audio_device=str(d.get("audio_device", "") or ""),
+                   name=str(d.get("name", "") or ""))
 
     def describe(self) -> str:
+        if self.name:
+            return self.name
         if self.kind == FILE:
             return os.path.basename(self.path) or "a file"
         if self.kind == URL:

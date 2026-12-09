@@ -16,7 +16,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 
-from . import model, paths, stream, systems
+from . import model, paths, stream, systems, tuner
 from .model import Machine, ScsiDrive, Floppy, Network, Share, Printer
 from .systems import icount_option, machine_labels, machine_by_label, machine_type
 from .ui_dialogs import show_validation, CreateDiskDialog, ToolTip
@@ -51,6 +51,15 @@ EASC_TIP = ("The Quadra 800 has Apple's Enhanced ASC sound chip. Untick to emula
 SWAP_TIP = "Swap the Option and Command keys, for a PC keyboard."
 STREAM_TIP = ("The emulator listens on 127.0.0.1: the picture on this port, the sound on "
               "the next one. Two machines playing streams at once need different ports.")
+STATIONS_TIP = ("A text file with a station per line: an FM frequency (98.5) or "
+                "\"channel 4\" / \"cable 23\", then a web address, a file or \"test\". "
+                "An M3U playlist works too: its stations get FM frequencies (or the "
+                "one at the start of their title). It replaces the list of channels "
+                "with a source.")
+TUNER_TIP = ("The US TV/FM Radio card Apple made for the Performa 6200 and 630 family. "
+             "Nothing comes through an antenna: while the Mac is tuned to a channel or "
+             "station, the stream inputs play what you chose for it (main window, "
+             "Video & sound in). Its events come on the stream port + 2.")
 MEDIA_TYPES = [("Movies and sound", "*.mp4 *.m4v *.mov *.mkv *.avi *.mpg *.mpeg *.webm "
                 "*.mp3 *.m4a *.aac *.wav *.aif *.aiff *.flac *.ogg"), ("All files", "*")]
 MOUSE_TIP = ("How much of the host's mouse motion reaches the Mac. macOS and Mac OS both "
@@ -632,7 +641,64 @@ class MachineEditor(tk.Toplevel):
         ToolTip(self.stream_port_entry, STREAM_TIP)
         self.ffmpeg_note = ttk.Label(f, text="", foreground=GREY, wraplength=EDITOR_WIDTH - 60)
         self.ffmpeg_note.grid(row=12, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        ttk.Separator(f).grid(row=13, column=0, columnspan=4, sticky="ew", pady=10)
+        self._heading(f, 14, "TV and radio")
+        self.tv_tuner_var = tk.BooleanVar(value=False)
+        cb = ttk.Checkbutton(f, text="Apple TV/FM Radio card", variable=self.tv_tuner_var,
+                             command=self._av_changed)
+        cb.grid(row=15, column=0, columnspan=3, sticky="w")
+        ToolTip(cb, TUNER_TIP)
+        self.stations_btn = ttk.Button(f, text="Load stations file…",
+                                       command=self._load_stations)
+        self.stations_btn.grid(row=15, column=2, sticky="w")
+        ToolTip(self.stations_btn, STATIONS_TIP)
+        self.stations_note = ttk.Label(f, text="", foreground=GREY,
+                                       wraplength=EDITOR_WIDTH - 60)
+        self.stations_note.grid(row=16, column=0, columnspan=4, sticky="w")
+        self.loaded_channels = None
         f.columnconfigure(2, weight=1)
+
+    def _stations_text(self, channels: dict) -> str:
+        fm = sum(1 for k in channels if k.startswith(tuner.FM + ":"))
+        tv = len(channels) - fm
+        if not channels:
+            return ("Apple Video Player and Apple FM Radio tune it; each channel plays "
+                    "what you give it in the main window, or in a stations file.")
+        return (f"{fm} FM station{'s' if fm != 1 else ''} and {tv} TV "
+                f"channel{'s' if tv != 1 else ''} have a source: "
+                + tuner.summary(channels))
+
+    def _load_stations(self):
+        start = paths.browse_start_dir("", self.machine_folder())
+        fn = filedialog.askopenfilename(parent=self, initialdir=str(start),
+                                        filetypes=[("Stations files", "*.txt *.m3u *.m3u8"),
+                                                   ("All files", "*")])
+        if not fn:
+            return
+        try:
+            text = Path(fn).read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            messagebox.showerror("Stations file", f"It could not be read.\n\n{e}",
+                                 parent=self)
+            return
+        channels, errors = tuner.read_stations(text, Path(fn).parent, fn)
+        if errors:
+            more = f"\n… and {len(errors) - 12} more" if len(errors) > 12 else ""
+            if not messagebox.askokcancel(
+                    "Stations file", "These lines were skipped:\n\n"
+                    + "\n".join(errors[:12]) + more
+                    + f"\n\nUse the {len(channels)} that make sense?", parent=self):
+                return
+        if not channels:
+            messagebox.showinfo("Stations file", "There are no stations in it.\n\n"
+                                + tuner.STATIONS_FILE_HELP.replace("# ", "").replace("#", ""),
+                                parent=self)
+            return
+        self.loaded_channels = channels
+        self.tv_tuner_var.set(True)
+        self._av_changed()
+        self.stations_note.config(text=self._stations_text(channels)
+                                  + " (in place of the old list once saved)")
 
     def _av_kind(self) -> str:
         return next((k for k, v in stream.SOURCE_KINDS.items()
@@ -648,7 +714,8 @@ class MachineEditor(tk.Toplevel):
         kind = self._av_kind()
         state = "readonly" if on else "disabled"
         self.src_kind_cb.config(state=state)
-        self.stream_port_entry.config(state="normal" if on else "disabled")
+        self.stream_port_entry.config(
+            state="normal" if on or self.tv_tuner_var.get() else "disabled")
         path_kind = on and kind in (stream.FILE, stream.URL)
         self.src_path_label.config(text="Address:" if kind == stream.URL else "File:")
         for w in (self.src_path_label, self.src_path.entry):
@@ -949,6 +1016,9 @@ class MachineEditor(tk.Toplevel):
         self.sound_in_var.set(model.SOUND_INPUTS.get(m.sound_in,
                                                      model.SOUND_INPUTS["host"]))
         self.stream_port_var.set(str(m.stream_port))
+        self.tv_tuner_var.set(m.tv_tuner)
+        self.loaded_channels = None
+        self.stations_note.config(text=self._stations_text(m.channels))
         src = m.stream_source
         self.src_kind_var.set(stream.SOURCE_KINDS.get(src.kind, stream.SOURCE_KINDS["none"]))
         self.src_path_var.set(src.path)
@@ -1020,6 +1090,9 @@ class MachineEditor(tk.Toplevel):
             m.stream_port = int(self.stream_port_var.get().strip())
         except ValueError:
             m.stream_port = -1
+        m.tv_tuner = self.tv_tuner_var.get() if m.type.video_in else False
+        if self.loaded_channels is not None:
+            m.channels = dict(self.loaded_channels)
         m.display = self.display_var.get()
         m.swap_opt_cmd = self.swap_var.get()
         m.mouse_speed = _speed_value(self.mouse_var.get(), m.mouse_speed)
