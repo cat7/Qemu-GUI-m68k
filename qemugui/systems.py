@@ -143,7 +143,8 @@ class MachineType:
     # VRAM_DEVICE.vram-size); the first is what Apple fitted
     vram_choices: tuple[int, ...] = ()
     vram_device: str = "mac-lc-video"
-    # A video input (the AV Macs'): a camera on the host, or colour bars
+    # The AV Macs' video input (a camera on the host, colour bars or a
+    # stream) and sound input (the host's input or a stream)
     video_in: bool = False
     # "Run at real-machine speed": -icount shift=icount_shift
     icount_shift: int = ICOUNT_SHIFT

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import paths, systems
+from .stream import StreamSource
 from .systems import (DEFAULT_MAC, MACHINES, RAM_MIN, machine_type, normalise_machine_id,
                       normalise_screen_id, screen_by_id)
 
@@ -346,16 +347,45 @@ def _vram_kb(t, v) -> int:
     return v if v in t.vram_choices else 0
 
 
-# What the AV Macs' video input shows: the -global mac-civic.video-in value
+# What the AV Macs' video input shows: the -global mac-civic.video-in value,
+# or "stream": a YUV4MPEG2 stream (ffmpeg) on a TCP port
 VIDEO_INPUTS = {
     "none": "Nothing connected",
     "camera": "Camera",
     "bars": "Colour bars",
+    "stream": "Stream (ffmpeg)",
 }
+
+# What the AV Macs' sound input records: the host's input (a microphone),
+# or a WAV stream (ffmpeg) on the port after the video's
+SOUND_INPUTS = {
+    "host": "Microphone",
+    "stream": "Stream (ffmpeg)",
+}
+
+STREAM_PORT = 5600
 
 
 def _video_in(v) -> str:
     return v if v in VIDEO_INPUTS else "none"
+
+
+def _sound_in(v) -> str:
+    return v if v in SOUND_INPUTS else "host"
+
+
+def _stream_port(v) -> int:
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return STREAM_PORT
+    return v if 1024 <= v <= 65534 else STREAM_PORT
+
+
+def stream_ports(m: "Machine") -> tuple[int, int]:
+    """The TCP ports the stream inputs listen on: video, sound."""
+    return m.stream_port, m.stream_port + 1
+
 
 
 def vram_kb(m: "Machine") -> int:
@@ -450,6 +480,9 @@ class Machine:
     easc: bool = True            # q800 only: Enhanced ASC (off = plain ASC)
     vram_kb: int = 0             # built-in VRAM, 0: what the model came with
     video_in: str = "none"       # AV Macs: a VIDEO_INPUTS key
+    sound_in: str = "host"       # AV Macs: a SOUND_INPUTS key
+    stream_port: int = STREAM_PORT  # video stream; sound on the next port
+    stream_source: StreamSource = field(default_factory=StreamSource)  # played at start
     network: Network = field(default_factory=Network)
     pds: str = ""                # card in the PDS or NuBus slot, "" = empty
     scsi: list = field(default_factory=list)
@@ -481,6 +514,9 @@ class Machine:
             "easc": self.easc,
             "vram_kb": self.vram_kb,
             "video_in": self.video_in,
+            "sound_in": self.sound_in,
+            "stream_port": self.stream_port,
+            "stream_source": self.stream_source.to_dict(),
             "network": self.network.to_dict(),
             "pds": self.pds,
             "scsi": [d.to_dict() for d in sorted(self.scsi, key=lambda s: (s.bus, s.id))],
@@ -514,6 +550,9 @@ class Machine:
             easc=bool(d.get("easc", True)),
             vram_kb=_vram_kb(t, d.get("vram_kb")),
             video_in=_video_in(d.get("video_in")),
+            sound_in=_sound_in(d.get("sound_in")),
+            stream_port=_stream_port(d.get("stream_port")),
+            stream_source=StreamSource.from_dict(d.get("stream_source")),
             network=Network.from_dict(d.get("network")),
             pds=str(d.get("pds", "") or ""),
             scsi=scsi,
@@ -668,6 +707,19 @@ def validate(m: Machine, qemu_dir: str | None, platform: str = paths.HOST_PLATFO
         warnings.append("'cocoa' only works on a Mac.")
     if m.audio not in AUDIO_MODES:
         errors.append(f"'{m.audio}' is not a sound setting.")
+    if t.video_in and "stream" in (m.video_in, m.sound_in) and \
+            not 1024 <= m.stream_port <= 65534:
+        errors.append("The stream port has to be a number from 1024 to 65534.")
+    src = m.stream_source
+    if t.video_in and "stream" in (m.video_in, m.sound_in):
+        if src.kind == "file" and not src.path.strip():
+            errors.append("Choose the file to play into the stream inputs.")
+        elif src.kind == "file" and check_files and not Path(src.path).is_file():
+            warnings.append(f"The file to play is not there: {src.path}")
+        elif src.kind == "url" and not src.path.strip():
+            errors.append("Type the web address to play into the stream inputs.")
+        elif src.kind == "device" and not (src.video_device or src.audio_device):
+            errors.append("Choose a capture device to play into the stream inputs.")
     net = m.network
     if net.mode not in NETWORK_MODES:
         errors.append(f"'{net.mode}' is not a network setting.")

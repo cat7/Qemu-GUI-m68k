@@ -16,13 +16,14 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, messagebox
 
-from . import command, model, paths, share
+from . import command, model, paths, share, stream
 from .model import Machine, Library
 from .paths import Settings
 from .systems import DEFAULT_MACHINE
 from .ui_dialogs import (APP_TITLE, ask_name, confirm_delete, confirm_reset_pram,
                          open_folder)
 from .ui_floppy import FloppyPanel
+from .ui_stream import StreamPanel
 from .ui_machine import MachineEditor
 
 # The emulator's own output goes into the machine's folder.
@@ -182,6 +183,8 @@ class MainWindow(tk.Tk):
         self.terminal_started: dict[str, float] = {}
         self.terminal_shares: dict[str, share.ShareServer] = {}
         self.terminal_ports: dict[str, int] = {}
+        self.players: dict[str, stream.StreamPlayer] = {}   # ffmpeg into the stream inputs
+        self.stream_notes: dict[str, str] = {}
         self.title(APP_TITLE)
         self.geometry("1100x720")
         self.minsize(880, 560)
@@ -255,6 +258,7 @@ class MainWindow(tk.Tk):
         self.run_status.pack(anchor="w", pady=(0, 6))
         # packed below run_status while the selected machine runs
         self.floppy_panel = FloppyPanel(right, self._floppy_port)
+        self.stream_panel = StreamPanel(right, self._play_stream, self._stream_status)
 
         head = ttk.Frame(right)
         head.pack(fill="x")
@@ -382,6 +386,7 @@ class MainWindow(tk.Tk):
         self._refresh_run_status(m.name)
         self._refresh_log(m.name, force=True)
         self._show_floppy_panel(m)
+        self._show_stream_panel(m)
 
     def _floppy_port(self) -> int | None:
         """The control port of the selected machine while it runs."""
@@ -400,6 +405,61 @@ class MainWindow(tk.Tk):
             self.floppy_panel.refresh()
         else:
             self.floppy_panel.pack_forget()
+
+    # ---------------- stream inputs (AV Macs)
+    @staticmethod
+    def _has_stream(m: Machine | None) -> bool:
+        return bool(m and m.type.video_in and "stream" in (m.video_in, m.sound_in))
+
+    def _show_stream_panel(self, m: Machine | None):
+        if self._has_stream(m) and self._floppy_port() is not None:
+            if not self.stream_panel.winfo_manager():
+                self.stream_panel.pack(after=self.run_status, fill="x", pady=(0, 6))
+            self.stream_panel.refresh()
+        else:
+            self.stream_panel.pack_forget()
+
+    def start_stream(self, m: Machine, src: stream.StreamSource):
+        """Play @src into @m's stream inputs, instead of what plays now."""
+        old = self.players.pop(m.name, None)
+        if old:
+            old.stop()
+        if src.kind == stream.NONE:
+            self.stream_notes[m.name] = "Nothing playing"
+            return
+        vport, sport = model.stream_ports(m)
+        p = stream.StreamPlayer(src, vport if m.video_in == "stream" else None,
+                                sport if m.sound_in == "stream" else None,
+                                qemu_dir(), self.library.folder(m.name) / "stream.log")
+        p.start()
+        self.players[m.name] = p
+
+    def _start_machine_stream(self, m: Machine):
+        """A machine starting: its own source, if it has one."""
+        self.stream_notes.pop(m.name, None)
+        if self._has_stream(m):
+            self.start_stream(m, m.stream_source)
+
+    def _play_stream(self, src: stream.StreamSource | None):
+        m = self.selected_machine()
+        if not m:
+            return
+        if src is None:
+            src = m.stream_source
+            if src.kind == stream.NONE:
+                messagebox.showinfo("Video & sound in", "This machine has no source of "
+                                    "its own: set one in its settings (AV input).",
+                                    parent=self)
+                return
+        self.start_stream(m, src)
+        self.stream_panel.refresh()
+
+    def _stream_status(self) -> str:
+        name = self.selected_name()
+        p = self.players.get(name) if name else None
+        if p:
+            return p.status
+        return self.stream_notes.get(name, "Nothing playing")
 
     def _refresh_log(self, name: str, force: bool = False):
         path = self.library.folder(name) / LOG_NAME
@@ -615,6 +675,7 @@ class MainWindow(tk.Tk):
         self.terminal_started.pop(m.name, None)
         self.refresh_list(select=m.name)
         self.after(2000, self.floppy_panel.refresh)     # once QEMU listens
+        self._start_machine_stream(m)
         return r
 
     def start_selected_in_terminal(self):
@@ -638,6 +699,7 @@ class MainWindow(tk.Tk):
         self.terminal_ports[m.name] = port
         self.finished.pop(m.name, None)
         self.refresh_list(select=m.name)
+        self._start_machine_stream(m)
 
     def stop_selected(self):
         name = self.selected_name()
@@ -659,6 +721,9 @@ class MainWindow(tk.Tk):
                 self.finished[name] = r
                 del self.running[name]
                 changed = True
+                p = self.players.pop(name, None)
+                if p:
+                    p.stop()
         if changed:
             self.refresh_list()
         else:
@@ -667,6 +732,8 @@ class MainWindow(tk.Tk):
                 self._refresh_run_status(sel)
             if sel:
                 self._refresh_log(sel)
+            if self.stream_panel.winfo_manager():
+                self.stream_panel.refresh()
         self.after(1000, self._poll)
 
     # ---------------- housekeeping
@@ -683,6 +750,8 @@ class MainWindow(tk.Tk):
             names = ", ".join(self.running)
             if not messagebox.askyesno("Quit", f"Still running: {names} — stop them and quit?"):
                 return
+        for p in self.players.values():
+            p.stop()
         for name in list(self.terminal_shares):
             self._stop_terminal_share(name)
         for r in self.running.values():

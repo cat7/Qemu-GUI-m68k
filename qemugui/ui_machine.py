@@ -16,7 +16,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 
-from . import model, paths, systems
+from . import model, paths, stream, systems
 from .model import Machine, ScsiDrive, Floppy, Network, Share, Printer
 from .systems import icount_option, machine_labels, machine_by_label, machine_type
 from .ui_dialogs import show_validation, CreateDiskDialog, ToolTip
@@ -49,6 +49,10 @@ def icount_tip(shift: int) -> str:
 EASC_TIP = ("The Quadra 800 has Apple's Enhanced ASC sound chip. Untick to emulate the "
             "original ASC instead, for software that only knows the older chip.")
 SWAP_TIP = "Swap the Option and Command keys, for a PC keyboard."
+STREAM_TIP = ("The emulator listens on 127.0.0.1: the picture on this port, the sound on "
+              "the next one. Two machines playing streams at once need different ports.")
+MEDIA_TYPES = [("Movies and sound", "*.mp4 *.m4v *.mov *.mkv *.avi *.mpg *.mpeg *.webm "
+                "*.mp3 *.m4a *.aac *.wav *.aif *.aiff *.flac *.ogg"), ("All files", "*")]
 MOUSE_TIP = ("How much of the host's mouse motion reaches the Mac. macOS and Mac OS both "
              "accelerate the pointer, so 100 % feels too fast; lower it if double-clicks "
              "are hard to hit. The Mac's Mouse control panel adds its own setting on top.")
@@ -247,6 +251,7 @@ class MachineEditor(tk.Toplevel):
         self._build_display()
         self._build_drives()
         self._build_net_audio()
+        self._build_av()
         self._build_share()
         self._build_printer()
         self._build_advanced()
@@ -418,15 +423,6 @@ class MachineEditor(tk.Toplevel):
         self.vram_cb = ttk.Combobox(vf, textvariable=self.vram_var, state="readonly", width=8)
         self.vram_cb.grid(row=0, column=1, sticky="w", padx=(4, 0))
         self.vram_frame = vf
-        # the AV Macs' video input
-        vif = ttk.Frame(f)
-        vif.grid(row=2, column=2, sticky="w", padx=(12, 0))
-        ttk.Label(vif, text="Video input:").grid(row=0, column=0, sticky="w")
-        self.video_in_var = tk.StringVar()
-        ttk.Combobox(vif, textvariable=self.video_in_var, state="readonly", width=18,
-                     values=list(model.VIDEO_INPUTS.values())).grid(
-            row=0, column=1, sticky="w", padx=(4, 0))
-        self.video_in_frame = vif
         ttk.Separator(f).grid(row=3, column=0, columnspan=3, sticky="ew", pady=10)
         self._heading(f, 4, "Display type")
         ttk.Label(f, text="Display:").grid(row=5, column=0, sticky="w", pady=4)
@@ -573,6 +569,124 @@ class MachineEditor(tk.Toplevel):
                                        variable=self.easc_var)
         self.easc_cb.grid(row=10, column=0, columnspan=3, sticky="w", pady=(6, 0))
         ToolTip(self.easc_cb, EASC_TIP)
+
+    def _build_av(self):
+        """The AV Macs' video and sound inputs, and what ffmpeg plays into
+        them when they are streams."""
+        f = self._tab("AV input")
+        self.av_tab = f
+        self._heading(f, 0, "Inputs")
+        ttk.Label(f, text="Video input:").grid(row=1, column=0, sticky="w", pady=2)
+        self.video_in_var = tk.StringVar()
+        cb = ttk.Combobox(f, textvariable=self.video_in_var, state="readonly", width=22,
+                          values=list(model.VIDEO_INPUTS.values()))
+        cb.grid(row=1, column=1, sticky="w", pady=2)
+        cb.bind("<<ComboboxSelected>>", self._av_changed)
+        ttk.Label(f, text="Sound input:").grid(row=2, column=0, sticky="w", pady=2)
+        self.sound_in_var = tk.StringVar()
+        cb = ttk.Combobox(f, textvariable=self.sound_in_var, state="readonly", width=22,
+                          values=list(model.SOUND_INPUTS.values()))
+        cb.grid(row=2, column=1, sticky="w", pady=2)
+        cb.bind("<<ComboboxSelected>>", self._av_changed)
+        ttk.Label(f, text="A stream is played by ffmpeg while the machine runs; the main "
+                          "window can change it then.", foreground=GREY).grid(
+            row=3, column=1, columnspan=3, sticky="w")
+        ttk.Separator(f).grid(row=4, column=0, columnspan=4, sticky="ew", pady=10)
+
+        self.stream_heading = self._heading(f, 5, "Stream")
+        ttk.Label(f, text="Plays:").grid(row=6, column=0, sticky="w", pady=2)
+        self.src_kind_var = tk.StringVar()
+        self.src_kind_cb = ttk.Combobox(f, textvariable=self.src_kind_var, state="readonly",
+                                        width=22, values=list(stream.SOURCE_KINDS.values()))
+        self.src_kind_cb.grid(row=6, column=1, sticky="w", pady=2)
+        self.src_kind_cb.bind("<<ComboboxSelected>>", self._av_changed)
+        # a file or an address
+        self.src_path_label = ttk.Label(f, text="File:")
+        self.src_path_label.grid(row=7, column=0, sticky="w", pady=2)
+        self.src_path_var = tk.StringVar()
+        self.src_path = FilePicker(f, self.src_path_var, MEDIA_TYPES, width=46).grid(
+            row=7, column=1, columnspan=2, sticky="w", pady=2)
+        self.src_browse = ttk.Button(f, text="Choose…", command=self.src_path._browse)
+        self.src_browse.grid(row=7, column=3, sticky="w", padx=(4, 0))
+        self.src_repeat_var = tk.BooleanVar(value=True)
+        self.src_repeat = ttk.Checkbutton(f, text="Start again at the end",
+                                          variable=self.src_repeat_var)
+        self.src_repeat.grid(row=8, column=1, sticky="w")
+        # a capture device
+        self.dev_video_label = ttk.Label(f, text="Camera:")
+        self.dev_video_label.grid(row=9, column=0, sticky="w", pady=2)
+        self.dev_video_var = tk.StringVar()
+        self.dev_video_cb = ttk.Combobox(f, textvariable=self.dev_video_var, width=34)
+        self.dev_video_cb.grid(row=9, column=1, columnspan=2, sticky="w", pady=2)
+        self.dev_find = ttk.Button(f, text="Find devices", command=self._find_devices)
+        self.dev_find.grid(row=9, column=3, sticky="w", padx=(4, 0))
+        self.dev_audio_label = ttk.Label(f, text="Sound from:")
+        self.dev_audio_label.grid(row=10, column=0, sticky="w", pady=2)
+        self.dev_audio_var = tk.StringVar()
+        self.dev_audio_cb = ttk.Combobox(f, textvariable=self.dev_audio_var, width=34)
+        self.dev_audio_cb.grid(row=10, column=1, columnspan=2, sticky="w", pady=2)
+        ttk.Label(f, text="Port:").grid(row=11, column=0, sticky="w", pady=(8, 2))
+        self.stream_port_var = tk.StringVar(value=str(model.STREAM_PORT))
+        self.stream_port_entry = ttk.Entry(f, textvariable=self.stream_port_var, width=7)
+        self.stream_port_entry.grid(row=11, column=1, sticky="w", pady=(8, 2))
+        ToolTip(self.stream_port_entry, STREAM_TIP)
+        self.ffmpeg_note = ttk.Label(f, text="", foreground=GREY, wraplength=EDITOR_WIDTH - 60)
+        self.ffmpeg_note.grid(row=12, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        f.columnconfigure(2, weight=1)
+
+    def _av_kind(self) -> str:
+        return next((k for k, v in stream.SOURCE_KINDS.items()
+                     if v == self.src_kind_var.get()), stream.NONE)
+
+    def _av_changed(self, _e=None):
+        """Show the stream settings that apply."""
+        vs = next((k for k, v in model.VIDEO_INPUTS.items()
+                   if v == self.video_in_var.get()), "none") == "stream"
+        ss = next((k for k, v in model.SOUND_INPUTS.items()
+                   if v == self.sound_in_var.get()), "host") == "stream"
+        on = vs or ss
+        kind = self._av_kind()
+        state = "readonly" if on else "disabled"
+        self.src_kind_cb.config(state=state)
+        self.stream_port_entry.config(state="normal" if on else "disabled")
+        path_kind = on and kind in (stream.FILE, stream.URL)
+        self.src_path_label.config(text="Address:" if kind == stream.URL else "File:")
+        for w in (self.src_path_label, self.src_path.entry):
+            (w.grid if path_kind else w.grid_remove)()
+        for w in (self.src_browse, self.src_repeat):
+            (w.grid if on and kind == stream.FILE else w.grid_remove)()
+        dev = on and kind == stream.DEVICE
+        for w in (self.dev_video_label, self.dev_video_cb, self.dev_find,
+                  self.dev_audio_label, self.dev_audio_cb):
+            (w.grid if dev else w.grid_remove)()
+        if on and kind != stream.NONE and not stream.find_tool("ffmpeg", self.qemu_dir):
+            self.ffmpeg_note.config(text="ffmpeg is needed to play a stream and was not "
+                                         "found. On a Mac: brew install ffmpeg. Or put "
+                                         "ffmpeg next to the emulator.")
+        else:
+            self.ffmpeg_note.config(text="")
+
+    def _find_devices(self):
+        ffmpeg = stream.find_tool("ffmpeg", self.qemu_dir)
+        if not ffmpeg:
+            messagebox.showerror("Find devices", "ffmpeg was not found.", parent=self)
+            return
+        self.config(cursor="watch")
+        self.update_idletasks()
+        try:
+            video, audio = stream.list_devices(ffmpeg)
+        finally:
+            self.config(cursor="")
+        self.dev_video_cb.config(values=[""] + video)
+        self.dev_audio_cb.config(values=[""] + audio)
+        if not video and not audio:
+            messagebox.showinfo("Find devices", "ffmpeg found no cameras or sound "
+                                "inputs.", parent=self)
+        else:
+            if not self.dev_video_var.get() and video:
+                self.dev_video_var.set(video[0])
+            if not self.dev_audio_var.get() and audio:
+                self.dev_audio_var.set(audio[0])
 
     def _net_mode_changed(self, _e=None):
         mode = model.network_mode_by_label(self.net_mode.get())
@@ -738,9 +852,9 @@ class MachineEditor(tk.Toplevel):
         else:
             self.vram_frame.grid_remove()
         if t.video_in:
-            self.video_in_frame.grid()
+            self.nb.add(self.av_tab)
         else:
-            self.video_in_frame.grid_remove()
+            self.nb.hide(self.av_tab)
         self.easc_cb.config(state="normal" if t.easc else "disabled")
         for i, row in enumerate(self.floppy_rows):
             row.enable(t.floppy and i < t.floppy_drives)
@@ -832,6 +946,16 @@ class MachineEditor(tk.Toplevel):
         self._set_vram(m)
         self.video_in_var.set(model.VIDEO_INPUTS.get(m.video_in,
                                                      model.VIDEO_INPUTS["none"]))
+        self.sound_in_var.set(model.SOUND_INPUTS.get(m.sound_in,
+                                                     model.SOUND_INPUTS["host"]))
+        self.stream_port_var.set(str(m.stream_port))
+        src = m.stream_source
+        self.src_kind_var.set(stream.SOURCE_KINDS.get(src.kind, stream.SOURCE_KINDS["none"]))
+        self.src_path_var.set(src.path)
+        self.src_repeat_var.set(src.repeat)
+        self.dev_video_var.set(src.video_device)
+        self.dev_audio_var.set(src.audio_device)
+        self._av_changed()
         self.display_var.set(m.display)
         self.swap_var.set(m.swap_opt_cmd)
         self.mouse_var.set(_speed_label(m.mouse_speed))
@@ -883,6 +1007,19 @@ class MachineEditor(tk.Toplevel):
         m.vram_kb = _vram_value(self.vram_var.get()) if m.type.vram_choices else 0
         m.video_in = next((k for k, v in model.VIDEO_INPUTS.items()
                            if v == self.video_in_var.get()), "none")
+        m.sound_in = next((k for k, v in model.SOUND_INPUTS.items()
+                           if v == self.sound_in_var.get()), "host")
+        kind = self._av_kind()
+        m.stream_source = stream.StreamSource(
+            kind=kind,
+            path=self.src_path_var.get().strip() if kind in (stream.FILE, stream.URL) else "",
+            repeat=self.src_repeat_var.get(),
+            video_device=self.dev_video_var.get() if kind == stream.DEVICE else "",
+            audio_device=self.dev_audio_var.get() if kind == stream.DEVICE else "")
+        try:
+            m.stream_port = int(self.stream_port_var.get().strip())
+        except ValueError:
+            m.stream_port = -1
         m.display = self.display_var.get()
         m.swap_opt_cmd = self.swap_var.get()
         m.mouse_speed = _speed_value(self.mouse_var.get(), m.mouse_speed)

@@ -196,6 +196,30 @@ def free_qmp_port(m: Machine) -> int:
     return first
 
 
+AV_VIDEO_CHARDEV = "avvideo"
+AV_SOUND_CHARDEV = "avsound"
+
+
+def av_input_args(m: Machine) -> list[str]:
+    """The AV Macs' video and sound inputs. A stream input is a TCP server
+    on 127.0.0.1 that ffmpeg (model.ffmpeg_command) connects to."""
+    if not m.type.video_in:
+        return []
+    argv = []
+    vport, sport = model.stream_ports(m)
+    if m.video_in == "stream":
+        argv += ["-chardev", f"socket,id={AV_VIDEO_CHARDEV},host=127.0.0.1,"
+                             f"port={vport},server=on,wait=off",
+                 "-global", f"mac-civic.video-in=chardev:{AV_VIDEO_CHARDEV}"]
+    elif m.video_in != "none":
+        argv += ["-global", f"mac-civic.video-in={m.video_in}"]
+    if m.sound_in == "stream":
+        argv += ["-chardev", f"socket,id={AV_SOUND_CHARDEV},host=127.0.0.1,"
+                             f"port={sport},server=on,wait=off",
+                 "-global", f"mac-psc.audio-in=chardev:{AV_SOUND_CHARDEV}"]
+    return argv
+
+
 def qmp_args(port: int) -> list[str]:
     return ["-qmp", f"tcp:127.0.0.1:{port},server=on,wait=off"]
 
@@ -235,8 +259,7 @@ def build_argv(m: Machine, qemu_dir: str, machine_dir: str,
     argv += ["-g", m.screen]
     if model.vram_kb(m):
         argv += ["-global", f"{m.type.vram_device}.vram-size={model.vram_kb(m) * 1024}"]
-    if m.type.video_in and m.video_in != "none":
-        argv += ["-global", f"mac-civic.video-in={m.video_in}"]
+    argv += av_input_args(m)
     argv += ["-display", display_option(m)]
     argv += ["-audiodev", f"{audio},id={AUDIODEV_ID}"]
     argv += network_args(m, qd, platform)

@@ -14,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from qemugui import command, model, systems  # noqa: E402
+from qemugui import command, model, stream, systems  # noqa: E402
 from qemugui.model import Machine, ScsiDrive, Floppy, HostFwd, Network  # noqa: E402
 
 FIXTURES = HERE / "fixtures"
@@ -398,6 +398,87 @@ class Network_(unittest.TestCase):
         d = m.to_dict()
         d["video_in"] = "tv"
         self.assertEqual(model.Machine.from_dict(d).video_in, "none")
+
+    def test_stream_inputs(self):
+        m = model.new_machine("A", "q840av")
+        self.assertFalse(any("chardev" in a for a in argv_for(m)))
+        self.assertFalse(any("audio-in" in a for a in argv_for(m)))
+        m.video_in = "stream"
+        argv = argv_for(m)
+        self.assertEqual(option(argv, "-chardev"),
+                         ["socket,id=avvideo,host=127.0.0.1,port=5600,server=on,wait=off"])
+        self.assertIn("mac-civic.video-in=chardev:avvideo", option(argv, "-global"))
+        self.assertFalse(any("audio-in" in a for a in argv))
+        m.sound_in = "stream"
+        m.stream_port = 6000
+        argv = argv_for(m)
+        self.assertEqual(option(argv, "-chardev"),
+                         ["socket,id=avvideo,host=127.0.0.1,port=6000,server=on,wait=off",
+                          "socket,id=avsound,host=127.0.0.1,port=6001,server=on,wait=off"])
+        self.assertIn("mac-psc.audio-in=chardev:avsound", option(argv, "-global"))
+        m.stream_source = stream.StreamSource(kind="file", path="/m/movie.mp4", repeat=False)
+        m2 = model.Machine.from_json(m.to_json())
+        self.assertEqual(m2.stream_source, m.stream_source)
+        # sound only: the camera stays as it is
+        m.video_in = "camera"
+        argv = argv_for(m)
+        self.assertIn("mac-civic.video-in=camera", option(argv, "-global"))
+        m2 = model.Machine.from_json(m.to_json())
+        self.assertEqual((m2.video_in, m2.sound_in, m2.stream_port), ("camera", "stream", 6000))
+        # a port that cannot work
+        m.stream_port = 80
+        errors, _ = model.validate(m, None, check_files=False)
+        self.assertTrue(any("stream port" in e for e in errors))
+        m.stream_port = 6000
+        m.stream_source = stream.StreamSource(kind="url", path="")
+        errors, _ = model.validate(m, None, check_files=False)
+        self.assertTrue(any("web address" in e for e in errors))
+        d = m.to_dict()
+        d["sound_in"], d["stream_port"] = "tv", "x"
+        m3 = model.Machine.from_dict(d)
+        self.assertEqual((m3.sound_in, m3.stream_port), ("host", model.STREAM_PORT))
+        # only the AV Macs have them
+        m = model.new_machine("A", "q800")
+        m.video_in = m.sound_in = "stream"
+        self.assertFalse(any("chardev" in a for a in argv_for(m)))
+
+    def test_stream_ffmpeg_commands(self):
+        src = stream.StreamSource(kind="file", path="/m/a b.mp4", repeat=True)
+        argv = stream.ffmpeg_argv("ffmpeg", src, 5600, 5601)
+        self.assertEqual(argv[argv.index("-i") - 3:argv.index("-i") + 2],
+                         ["-stream_loop", "-1", "-re", "-i", "/m/a b.mp4"])
+        self.assertIn("tcp://127.0.0.1:5600", argv)
+        self.assertIn("tcp://127.0.0.1:5601", argv)
+        # a radio station: no picture to send
+        argv = stream.ffmpeg_argv("ffmpeg", stream.StreamSource(kind="url", path="http://r"),
+                                  5600, 5601, has_video=False)
+        self.assertNotIn("yuv4mpegpipe", argv)
+        self.assertNotIn("-stream_loop", argv)
+        self.assertIn("tcp://127.0.0.1:5601", argv)
+        # nothing for the inputs that are streams
+        self.assertIsNone(stream.ffmpeg_argv(
+            "ffmpeg", stream.StreamSource(kind="url", path="http://r"), 5600, None,
+            has_video=False))
+        # the test picture: tone from the second input
+        argv = stream.ffmpeg_argv("ffmpeg", stream.StreamSource(kind="test"), 5600, 5601)
+        self.assertIn("1:a:0", argv)
+        self.assertIsNone(stream.ffmpeg_argv("ffmpeg", stream.StreamSource(), 5600, 5601))
+
+    def test_stream_devices(self):
+        mac = """[AVFoundation indev @ 0x1] AVFoundation video devices:
+[AVFoundation indev @ 0x1] [0] FaceTime HD Camera
+[AVFoundation indev @ 0x1] [1] Capture screen 0  [uid:x] [serial:1]
+[AVFoundation indev @ 0x1] AVFoundation audio devices:
+[AVFoundation indev @ 0x1] [0] MacBook Pro Microphone
+"""
+        self.assertEqual(stream.parse_devices(mac),
+                         (["FaceTime HD Camera", "Capture screen 0"], ["MacBook Pro Microphone"]))
+        win = """[dshow @ 0x1] "USB Video" (video)
+[dshow @ 0x1]   Alternative name "@device_pnp_x"
+[dshow @ 0x1] "Microphone (USB Audio)" (audio)
+"""
+        self.assertEqual(stream.parse_devices(win), (["USB Video"], ["Microphone (USB Audio)"]))
+        self.assertEqual(stream.StreamSource.from_dict({"kind": "tv"}).kind, "none")
 
     def test_card_ignored_on_a_model_without_the_slot(self):
         m = model.new_machine("A", "q800")
