@@ -77,8 +77,9 @@ class StreamSource:
 
 def find_tool(name: str, qemu_dir: str | None = None) -> str | None:
     """ffmpeg or ffprobe: next to the emulator (a release can bring its
-    own), on PATH, or where Homebrew puts it (a Mac app does not get the
-    shell's PATH)."""
+    own), on PATH, where Homebrew puts it (a Mac app does not get the
+    shell's PATH) or where winget links it (a program started before
+    winget changed PATH does not see it)."""
     exe = name + (".exe" if paths.HOST_PLATFORM == "windows" else "")
     if qemu_dir:
         p = Path(qemu_dir) / exe
@@ -87,9 +88,12 @@ def find_tool(name: str, qemu_dir: str | None = None) -> str | None:
     found = shutil.which(name)
     if found:
         return found
-    for d in ("/opt/homebrew/bin", "/usr/local/bin"):
-        p = Path(d) / name
-        if p.is_file():
+    places = ["/opt/homebrew/bin", "/usr/local/bin"]
+    if os.environ.get("LOCALAPPDATA"):
+        places.append(os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "WinGet", "Links"))
+    for d in places:
+        p = Path(d) / exe
+        if p.exists():
             return str(p)
     return None
 
