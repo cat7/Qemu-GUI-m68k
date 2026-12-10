@@ -56,7 +56,7 @@ STATIONS_TIP = ("A text file with a station per line: an FM frequency (98.5) or 
                 "An M3U playlist works too: its stations get FM frequencies (or the "
                 "one at the start of their title). It replaces the list of channels "
                 "with a source.")
-TUNER_TIP = ("The US TV/FM Radio card Apple made for the Performa 6200 and 630 family. "
+TUNER_TIP = ("The TV/FM Radio card Apple made for the Performa 6200 and 630 family. "
              "Nothing comes through an antenna: while the Mac is tuned to a channel or "
              "station, the stream inputs play what you chose for it (main window, "
              "Video & sound in). Its events come on the stream port + 2.")

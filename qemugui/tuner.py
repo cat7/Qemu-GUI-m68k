@@ -154,7 +154,7 @@ def _station(words: list[str]) -> tuple[str | None, int, str]:
             return None, 0, f"{first} needs a number"
         khz = _channel_khz("cable" if first == "cable" else "channel", words[1])
         if khz is None:
-            return None, 0, f"there is no US {first} {words[1]}"
+            return None, 0, f"there is no {first} {words[1]}"
         return key(TV, khz), 2, ""
     try:
         mhz = float(words[0].replace(",", "."))
